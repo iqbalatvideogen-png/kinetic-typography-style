@@ -1,0 +1,26 @@
+{
+  "scene": "skills/kinetic-typography-style/examples/demo/demo.html",
+  "passed": true,
+  "aspects": {
+    "9:16": {
+      "passed": true,
+      "duration": 40.0,
+      "samples": [
+        2.0,
+        6.0,
+        10.0,
+        14.0,
+        18.0,
+        22.0,
+        26.0,
+        30.0,
+        34.0,
+        38.0
+      ],
+      "text_boxes_checked": 54,
+      "min_pixel_std": 41.35,
+      "max_motion": 204.301,
+      "issues": []
+    }
+  }
+}

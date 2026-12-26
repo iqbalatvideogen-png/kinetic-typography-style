@@ -1,0 +1,255 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>The 10% brain myth - kinetic typography demo</title>
+<style>
+  html, body { margin: 0; background: #111; height: 100%; }
+  body { display: flex; align-items: center; justify-content: center; }
+  canvas { max-width: 100vw; max-height: 100vh; display: block; }
+</style>
+</head>
+<body>
+<canvas id="stage"></canvas>
+<script>
+/*
+  Demo film for kinetic-typography-style: "The 10% brain myth". 40 s at 120 BPM, made for 9:16 (also lays out at 16:9).
+    A1 0-4      hook: "YOU ONLY USE 10% OF YOUR BRAIN." slam, strike-through, FALSE chip
+    A2 4-11     two numbers: about 2% of body weight, about 20% of its energy (count-ups)
+    A3 11-19.5  scans light up almost everywhere: four counter-sliding bands
+    A4 19.5-28  the tell: small damage almost anywhere is noticed (stomp); no study behind the 10%
+    A5 28-35    payoff mask reveal: "YOU USE 100%. JUST NOT ALL AT ONCE."
+    A6 35-40    end card: BUSTED.
+  Built from templates/scene.html; captions are burned in from cc.srt, so no in-page caption pill.
+*/
+const Q = new URLSearchParams(location.search);
+const ASPECT = Q.get('aspect') === '9:16' ? '9:16' : '16:9';
+const P = ASPECT === '9:16';
+const W = P ? 1080 : 1920, H = P ? 1920 : 1080;
+const SAFE = P ? { x0: 72, x1: 1008, y0: 140, y1: 1700 } : { x0: 96, x1: 1824, y0: 72, y1: 988 };
+const DURATION = 40, FPS = 30, BEAT = 0.5;
+const THEME = (Q.get('theme') || 'paper-grid');
+
+const THEMES = {
+  'paper-grid': { paper: '#F3F0E8', ink: '#111111', signal: '#FF4A1C', cobalt: '#1F4FE0', lime: '#C8F060', stone: '#8A847A', white: '#FFFFFF', dark: '#111111', onDark: '#F3F0E8', card: '#FFFFFF', cardInk: '#111111', track: '#DDD8CC', hard: '#111111' },
+  'night-stomp': { paper: '#0C0C0E', ink: '#F5F5F0', signal: '#FF2E63', cobalt: '#3B5BFF', lime: '#D4FF3A', stone: '#5A5A66', white: '#FFFFFF', dark: '#2A0A14', onDark: '#F5F5F0', card: '#1C1C22', cardInk: '#F5F5F0', track: '#33333D', hard: '#111111' },
+};
+const C = THEMES[THEME] || THEMES['paper-grid'];
+const SANS = 'Inter, "Helvetica Neue", Arimo, Arial, sans-serif';
+const MONO = 'ui-monospace, "SF Mono", Menlo, "DejaVu Sans Mono", monospace';
+
+const canvas = document.getElementById('stage');
+canvas.width = W; canvas.height = H;
+const ctx = canvas.getContext('2d');
+
+// ---------- seeded PRNG + paper texture ----------
+function mulberry32(a) { return function () { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+const grain = document.createElement('canvas'); grain.width = W; grain.height = H;
+(function makeGrain() {
+  const g = grain.getContext('2d'), r = mulberry32(42);
+  for (let i = 0; i < (W * H) / 900; i++) {
+    g.fillStyle = r() < 0.5 ? 'rgba(0,0,0,0.035)' : 'rgba(255,255,255,0.05)';
+    const x = r() * W, y = r() * H, l = 2 + r() * 7;
+    g.fillRect(x, y, l, 1);
+  }
+})();
+
+// ---------- easing ----------
+const clamp = (v, a = 0, b = 1) => Math.max(a, Math.min(b, v));
+const lerp = (a, b, k) => a + (b - a) * k;
+const prog = (t, a, d) => clamp((t - a) / d);
+const eOutCubic = k => 1 - Math.pow(1 - k, 3);
+const eInOutCubic = k => k < .5 ? 4 * k * k * k : 1 - Math.pow(-2 * k + 2, 3) / 2;
+const eOutExpo = k => k >= 1 ? 1 : 1 - Math.pow(2, -10 * k);
+const eOutBack = (k, s = 1.7) => 1 + (s + 1) * Math.pow(k - 1, 3) + s * Math.pow(k - 1, 2);
+// damped spring from 0 to 1: overshoots once, settles in about 0.45 s
+const spring = (t, a, freq = 18, damp = 9) => { const x = t - a; if (x <= 0) return 0; return 1 - Math.exp(-damp * x) * Math.cos(freq * x); };
+// deterministic decaying shake (px)
+function shake(t, t0, dur, amp) { const k = (t - t0) / dur; if (k < 0 || k > 1) return [0, 0]; const d = amp * Math.pow(1 - k, 2); return [d * Math.sin(t * 97.3 + 1.1), d * Math.cos(t * 83.7 + 2.3)]; }
+
+// ---------- text with readability registry ----------
+let BOXES = [];
+function setFont(size, weight, fam) { ctx.font = `${weight} ${Math.round(size)}px ${fam}`; }
+function fit(str, size, maxW, weight = 900, fam = SANS) { setFont(size, weight, fam); const w = ctx.measureText(str).width; return w > maxW ? size * maxW / w : size; }
+function measure(str, size, weight = 900, fam = SANS) { setFont(size, weight, fam); return ctx.measureText(str).width; }
+function text(str, x, y, size, o = {}) {
+  const { color = C.ink, weight = 900, fam = SANS, align = 'left', alpha = 1, sx = 1, sy = 1, rot = 0, maxW = 0, decorative = false, record = true } = o;
+  if (alpha <= 0.001) return { w: 0, size };
+  if (maxW) size = fit(str, size, maxW, weight, fam);
+  setFont(size, weight, fam);
+  const w = ctx.measureText(str).width;
+  ctx.save(); ctx.globalAlpha *= alpha; ctx.translate(x, y); ctx.rotate(rot); ctx.scale(sx, sy);
+  ctx.textAlign = align; ctx.textBaseline = 'alphabetic'; ctx.fillStyle = color; ctx.fillText(str, 0, 0); ctx.restore();
+  if (record && alpha > 0.5) {
+    const bw = w * sx, bh = size * 0.78 * sy;
+    const bx = align === 'center' ? x - bw / 2 : align === 'right' ? x - bw : x;
+    BOXES.push({ text: str, x: Math.round(bx), y: Math.round(y - bh), w: Math.round(bw), h: Math.round(bh), decorative });
+  }
+  return { w, size };
+}
+// slam: scale from big to 1 on a spring, with two fading ghost copies for implied motion blur
+function slam(str, x, y, size, t, t0, o = {}) {
+  if (t < t0) return;
+  const s = spring(t, t0, 20, 10), sc = lerp(1.9, 1, s), a = clamp((t - t0) / 0.06);
+  const blur = clamp(1 - (t - t0) / 0.18);
+  for (let g = 2; g >= 1; g--) if (blur > 0) text(str, x, y, size, { ...o, sx: sc * (1 + 0.12 * g * blur), sy: sc * (1 + 0.12 * g * blur), alpha: 0.18 * blur, record: false });
+  text(str, x, y, size, { ...o, sx: sc, sy: sc, alpha: a });
+}
+
+// ---------- background helpers ----------
+function bg(col, paperGrain = true) { ctx.fillStyle = col; ctx.fillRect(0, 0, W, H); if (paperGrain) ctx.drawImage(grain, 0, 0); }
+function grid(t, t0, col = C.stone) {
+  const cols = P ? 6 : 12, k = eOutCubic(prog(t, t0, 0.5));
+  const x0 = SAFE.x0, x1 = SAFE.x1, cw = (x1 - x0) / cols;
+  ctx.save(); ctx.strokeStyle = col; ctx.globalAlpha = 0.28; ctx.lineWidth = 1;
+  for (let i = 0; i <= cols; i++) { const x = Math.round(x0 + i * cw) + .5; ctx.beginPath(); ctx.moveTo(x, SAFE.y0); ctx.lineTo(x, lerp(SAFE.y0, SAFE.y1, k)); ctx.stroke(); }
+  ctx.restore();
+}
+function folio(str, t, t0, col = C.ink) {
+  text(str, SAFE.x0 + 4, SAFE.y0 + 34, P ? 26 : 22, { fam: MONO, weight: 700, color: col, alpha: eOutCubic(prog(t, t0, .3)), decorative: true });
+}
+function chip(label, x, y, h, fill, ink, k) {
+  if (k <= 0) return;
+  const size = h * 0.56; const w = measure(label, size, 800, MONO) + h * 0.8;
+  ctx.save(); ctx.fillStyle = fill; ctx.fillRect(x, y, w * eOutCubic(k), h); ctx.restore();
+  text(label, x + h * 0.4, y + h * 0.72, size, { fam: MONO, weight: 800, color: ink, alpha: clamp(k * 2 - 0.6) });
+}
+
+// ================= demo: "The 10% brain myth" (40 s, 120 BPM, Shorts-native 9:16) =================
+// Picture only: the burned-in CC from cc.srt is the caption track, so this page draws NO caption pill
+// and keeps the caption band clear (9:16: y > 1480; 16:9: y > 900).
+const X = SAFE.x0 + (P ? 36 : 40), HW = P ? 880 : 1300;   // flush-left column and hero max width
+const Y = v => P ? v[0] : v[1];                              // pick a y for the current aspect
+
+// A1 0-4: hook. The myth slams in, then gets struck out.
+function a1(t) {
+  bg(C.paper); grid(t, 0); folio('MYTH / 01', t, 0.05);
+  const k1 = eOutCubic(prog(t, 0.05, .3));
+  text('YOU ONLY USE', X, Y([470, 250]) + (1 - k1) * 30, P ? 84 : 76, { weight: 800, fam: MONO, alpha: k1, maxW: HW });
+  const hs = fit('10%', P ? 520 : 470, HW), [dx, dy] = shake(t, 0.5, 0.35, 16);
+  slam('10%', X + dx, Y([900, 640]) + dy, hs, t, 0.5, { color: C.signal });
+  const k2 = eOutCubic(prog(t, 1.0, .3));
+  text('OF YOUR BRAIN.', X, Y([1050, 760]) + (1 - k2) * 30, P ? 104 : 92, { alpha: k2, maxW: HW });
+  // strike-through on the downbeat; the myth line dims
+  const sk = eInOutCubic(prog(t, 2.0, .22)), w = measure('10%', hs);
+  ctx.fillStyle = C.ink; ctx.fillRect(X - 16, Y([900, 640]) - hs * 0.38, (w + 32) * sk, hs * 0.1);
+  chip('FALSE', X, Y([1170, 810]), P ? 92 : 72, C.ink, C.lime, prog(t, 2.5, .25));
+}
+// A2 4-11: two numbers. Brain weight vs brain energy (the hungriest organ).
+function a2(t) {
+  bg(C.dark, false); folio('TWO NUMBERS', t, 4.05, C.onDark);
+  const n1 = Math.round(lerp(0, 2, eOutCubic(prog(t, 4.3, .5)))), n2 = Math.round(lerp(0, 20, eOutCubic(prog(t, 6.8, .9))));
+  const s1 = P ? 330 : 300, s2 = fit('20%', P ? 400 : 380, P ? HW : 900);
+  const k1 = eOutCubic(prog(t, 4.25, .3)), d1 = 1 - 0.45 * eOutCubic(prog(t, 6.6, .3));
+  text('THE BRAIN IS ABOUT', X, Y([330, 170]), P ? 52 : 46, { fam: MONO, weight: 800, color: C.onDark, alpha: k1 * d1 });
+  text(n1 + '%', X, Y([630, 470]), s1, { color: C.onDark, alpha: k1 * d1, sx: 1, sy: 1 });
+  text('of your body weight', X + (P ? 0 : 0), Y([720, 560]), P ? 60 : 54, { weight: 700, color: C.onDark, alpha: k1 * d1, maxW: HW });
+  if (t >= 6.75) {
+    const xx = P ? X : X + 820;
+    text('BUT IT BURNS ABOUT', xx, Y([860, 170]), P ? 52 : 46, { fam: MONO, weight: 800, color: C.lime, alpha: eOutCubic(prog(t, 6.75, .25)) });
+    const [dx, dy] = shake(t, 7.6, 0.3, 12);
+    slam(n2 + '%', xx + dx, Y([1240, 520]) + dy, s2, t, 6.8, { color: C.lime });
+    text('of its energy', xx, Y([1340, 610]), P ? 60 : 54, { weight: 700, color: C.onDark, alpha: eOutCubic(prog(t, 8.0, .3)) });
+  }
+  // the punchline lands on a downbeat: an idle organ would not be that hungry
+  const pk = eOutCubic(prog(t, 9.0, .3));
+  if (pk > 0) { ctx.fillStyle = C.signal; ctx.fillRect(0, Y([1400, 700]) - 4, W * pk, P ? 76 : 70); text('IDLE PARTS DON’T EAT THAT MUCH.', X, Y([1400, 700]) + (P ? 54 : 50), P ? 46 : 44, { fam: MONO, weight: 800, color: C.hard, alpha: pk, maxW: HW }); }
+}
+// A3 11-19.5: scans. Counter-sliding bands: everything is busy.
+function a3(t) {
+  bg(C.paper); grid(t, 11.0); folio('BRAIN SCANS', t, 11.05);
+  const qk = eOutCubic(prog(t, 11.1, .3));
+  text('SCANS LIGHT UP', X, Y([330, 170]) + (1 - qk) * 30, P ? 100 : 84, { alpha: qk, maxW: HW });
+  text('ALMOST EVERYWHERE.', X, Y([430, 260]) + (1 - qk) * 30, P ? 100 : 84, { alpha: eOutCubic(prog(t, 11.5, .3)), maxW: HW });
+  const top = Y([520, 320]), bot = Y([1420, 860]), gap = P ? 22 : 16, bands = [
+    { word: 'SEEING', fill: C.ink, ink: C.paper, dir: -1 }, { word: 'MOVING', fill: C.signal, ink: C.hard, dir: 1 },
+    { word: 'REMEMBERING', fill: C.cobalt, ink: C.white, dir: -1 }, { word: 'BREATHING', fill: C.lime, ink: C.hard, dir: 1 }];
+  const bh = (bot - top - gap * (bands.length - 1)) / bands.length;
+  bands.forEach((b, i) => {
+    const y = top + i * (bh + gap), k = eInOutCubic(prog(t, 12.6 + i * 0.5, .4)), fromLeft = i % 2 === 0, w = W * k;
+    if (k <= 0) return; ctx.save(); ctx.beginPath(); ctx.rect(fromLeft ? 0 : W - w, y, w, bh); ctx.clip();
+    ctx.fillStyle = b.fill; ctx.fillRect(0, y, W, bh);
+    const size = bh * 0.62, unit = b.word + '  /  ', uw = measure(unit, size), speed = P ? 220 : 300;
+    let off = ((t - 12.6) * speed * b.dir) % uw; if (off > 0) off -= uw;
+    for (let xx = off - uw; xx < W + uw; xx += uw) text(unit, xx, y + bh * 0.5 + size * 0.36, size, { color: b.ink, record: false });
+    ctx.restore();
+    // marquee bands bleed off both edges, but the word repeats, so one full copy is always inside the safe column: report that column
+    if (k > 0.99) BOXES.push({ text: b.word, x: SAFE.x0, y: Math.round(y), w: SAFE.x1 - SAFE.x0, h: Math.round(bh), decorative: false });
+  });
+  // "over a day" stamp on the last beat of the act
+  const sk = eOutBack(prog(t, 17.6, .25));
+  if (sk > 0) { const lbl = 'OVER A DAY: NEARLY ALL OF IT'; const sz = P ? 40 : 40, w = measure(lbl, sz, 800, MONO) + 48; ctx.save(); ctx.translate(W / 2, (top + bot) / 2); ctx.rotate(-0.05); ctx.scale(sk, sk); ctx.fillStyle = C.paper; ctx.fillRect(-w / 2, -40, w, 80); ctx.lineWidth = 5; ctx.strokeStyle = C.ink; ctx.strokeRect(-w / 2, -40, w, 80); ctx.restore();
+    if (sk > 0.9) text(lbl, W / 2, (top + bot) / 2 + 14, sz, { fam: MONO, weight: 800, align: 'center', alpha: 1 }); }
+}
+// A4 19.5-28: the turn. Small damage, big problems; nobody can trace the "10%" to real research.
+function a4(t) {
+  bg(C.paper); grid(t, 19.5); folio('THE TELL', t, 19.55);
+  text('DAMAGE A SMALL PART', X, Y([360, 200]), P ? 76 : 70, { alpha: eOutCubic(prog(t, 19.6, .3)), maxW: HW });
+  text('OF ALMOST ANY REGION,', X, Y([450, 280]), P ? 76 : 70, { alpha: eOutCubic(prog(t, 19.85, .3)), maxW: HW });
+  // stomp, one word per eighth note
+  const fw = ['YOU', 'NOTICE.'], fs = fit('NOTICE.', P ? 230 : 210, HW);
+  let cx = X; fw.forEach((w, i) => { const t0 = 21.0 + i * 0.25; if (t >= t0) { const k = Math.min(1, spring(t, t0, 22, 11)); const y = Y([700 + i * fs * 0.95, 520]); text(w, (P ? X : cx), y + (1 - k) * -fs * 0.6, fs, { color: i ? C.signal : C.ink, sy: lerp(1.35, 1, k), sx: lerp(0.85, 1, k) }); } cx += measure(w + ' ', fs); });
+  // the origin: a question chip, then the answer stomps in
+  if (t >= 24) { const ok = eOutCubic(prog(t, 24.0, .3)); ctx.fillStyle = C.ink; ctx.fillRect(0, Y([1060, 640]), W, Y([380, 240]) * ok);
+    text('SO WHERE DID 10% COME FROM?', X, Y([1140, 700]), P ? 48 : 46, { fam: MONO, weight: 800, color: C.onDark, alpha: ok, maxW: HW });
+    const nk = eOutBack(prog(t, 25.5, .3)); text('NO STUDY.', X, Y([1340, 840]), (P ? 170 : 130) * (0.6 + 0.4 * nk), { color: C.lime, alpha: clamp(nk), maxW: HW });
+  }
+}
+// A5 28-35: payoff. Mask reveal: "YOU USE 100%."
+function a5(t) {
+  bg(C.cobalt, false); ctx.globalAlpha = 0.6; ctx.drawImage(grain, 0, 0); ctx.globalAlpha = 1; folio('THE REAL NUMBER', t, 28.05, C.white);
+  const words = ['YOU', 'USE', '100%'], size = fit('100%', P ? 330 : 300, HW), y0 = Y([560, 360]), lh = size * 0.98;
+  const YS = [y0, y0 + size * 0.62, y0 + size * 0.62 + size * 1.02];
+  words.forEach((w, i) => { const t0 = 28.25 + i * 0.25, k = eOutExpo(prog(t, t0, .45)), y = YS[i];
+    const sz = i === 2 ? size : size * 0.6;
+    if (i === 2) { const sk = eInOutCubic(prog(t, 29.0, .35)); ctx.fillStyle = C.lime; ctx.fillRect(X - 24, y - sz * 0.8, (measure(w, sz) + 48) * sk, sz * 0.98); }
+    ctx.save(); ctx.beginPath(); ctx.rect(0, y - sz * 0.86, W, sz * 1.02); ctx.clip();
+    text(w, X, y + (1 - k) * sz * 1.05, sz, { color: i === 2 ? C.hard : C.white, record: k > 0.95 }); ctx.restore(); });
+  const fk = eOutCubic(prog(t, 31.0, .4)), fy = YS[2] + size * 0.45;
+  text('JUST NOT ALL AT ONCE.', X, fy + (1 - fk) * 20, P ? 64 : 58, { fam: MONO, weight: 800, color: C.white, alpha: fk, maxW: HW });
+}
+// A6 35-40: out. End card: the myth stamp flips to BUSTED.
+function a6(t) {
+  bg(C.paper); grid(t, 35.0); folio('MYTH / 01 / CLOSED', t, 35.05);
+  const a = eOutCubic(prog(t, 35.1, .3));
+  text('10% OF YOUR BRAIN', X, Y([620, 380]), P ? 100 : 100, { alpha: a * 0.45, maxW: HW, color: C.stone });
+  const sk = eInOutCubic(prog(t, 35.4, .22)); ctx.fillStyle = C.signal; ctx.fillRect(X - 12, Y([620, 380]) - 40, (measure('10% OF YOUR BRAIN', fit('10% OF YOUR BRAIN', P ? 100 : 100, HW)) + 24) * sk, 14);
+  const [dx, dy] = shake(t, 36.0, 0.35, 14), bs = fit('BUSTED.', P ? 260 : 240, HW);
+  slam('BUSTED.', X + dx, Y([960, 680]) + dy, bs, t, 36.0, { color: C.ink });
+  const uk = eInOutCubic(prog(t, 36.5, .35)); ctx.fillStyle = C.lime; ctx.fillRect(X, Y([960, 680]) + bs * 0.12, measure('BUSTED.', bs) * uk, bs * 0.09);
+  chip('NOW YOU KNOW', X, Y([1140, 800]), P ? 72 : 60, C.ink, C.paper, prog(t, 37.4, .3));
+}
+
+const CUTS = [4.0, 11.0, 19.5, 28.0, 35.0];
+function shutter(t) {
+  for (const c of CUTS) {
+    const p = (t - (c - 0.2)) / 0.4; if (p <= 0 || p >= 1) continue;
+    const e = eInOutCubic(p), skew = H * 0.35, bw = W * 1.35 + skew, cx = lerp(-bw, W + skew, e);
+    ctx.save(); ctx.fillStyle = C.signal; ctx.beginPath(); ctx.moveTo(cx + skew, 0); ctx.lineTo(cx + skew + bw, 0); ctx.lineTo(cx + bw, H); ctx.lineTo(cx, H); ctx.closePath(); ctx.fill();
+    ctx.fillStyle = C.ink; const ew = 36; ctx.beginPath(); ctx.moveTo(cx + skew + bw, 0); ctx.lineTo(cx + skew + bw + ew, 0); ctx.lineTo(cx + bw + ew, H); ctx.lineTo(cx + bw, H); ctx.closePath(); ctx.fill(); ctx.restore();
+  }
+}
+// canonical synth_sfx names (whoosh, pop, click, riser, sub-drop, chime, paper, tick, swell, thud), linear gains
+const EVENTS = [
+  { t: 0.05, sfx: 'tick', gain: 0.5 }, { t: 0.5, sfx: 'thud', gain: 0.95 }, { t: 0.5, sfx: 'sub-drop', gain: 0.6 }, { t: 1.0, sfx: 'pop', gain: 0.5 },
+  { t: 2.0, sfx: 'whoosh', gain: 0.7 }, { t: 2.5, sfx: 'click', gain: 0.6 }, { t: 3.8, sfx: 'whoosh', gain: 0.75 },
+  { t: 4.3, sfx: 'tick', gain: 0.6 }, { t: 6.8, sfx: 'riser', gain: 0.5 }, { t: 7.6, sfx: 'thud', gain: 0.9 }, { t: 9.0, sfx: 'whoosh', gain: 0.6 },
+  { t: 10.8, sfx: 'whoosh', gain: 0.75 }, { t: 12.6, sfx: 'whoosh', gain: 0.6 }, { t: 13.1, sfx: 'whoosh', gain: 0.6 }, { t: 13.6, sfx: 'whoosh', gain: 0.6 }, { t: 14.1, sfx: 'whoosh', gain: 0.6 },
+  { t: 17.6, sfx: 'thud', gain: 0.8 }, { t: 19.3, sfx: 'whoosh', gain: 0.75 }, { t: 21.0, sfx: 'thud', gain: 0.85 }, { t: 21.25, sfx: 'thud', gain: 0.95 },
+  { t: 24.0, sfx: 'whoosh', gain: 0.5 }, { t: 25.5, sfx: 'pop', gain: 0.8 }, { t: 27.8, sfx: 'whoosh', gain: 0.75 },
+  { t: 28.25, sfx: 'thud', gain: 0.7 }, { t: 28.5, sfx: 'thud', gain: 0.7 }, { t: 28.75, sfx: 'thud', gain: 0.9 }, { t: 29.0, sfx: 'chime', gain: 0.6 }, { t: 31.0, sfx: 'swell', gain: 0.4 },
+  { t: 34.8, sfx: 'whoosh', gain: 0.75 }, { t: 35.4, sfx: 'whoosh', gain: 0.6 }, { t: 36.0, sfx: 'thud', gain: 0.95 }, { t: 36.0, sfx: 'sub-drop', gain: 0.6 }, { t: 37.4, sfx: 'click', gain: 0.6 },
+];
+function renderAt(t) {
+  t = clamp(t, 0, DURATION - 1e-6); BOXES = []; ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.globalAlpha = 1;
+  if (t < 4) a1(t); else if (t < 11) a2(t); else if (t < 19.5) a3(t); else if (t < 28) a4(t); else if (t < 35) a5(t); else a6(t);
+  shutter(t);
+  const fo = clamp((t - (DURATION - 0.5)) / 0.5); if (fo > 0) { ctx.fillStyle = `rgba(17,17,17,${fo})`; ctx.fillRect(0, 0, W, H); }
+}
+window.__scene = { duration: DURATION, fps: FPS, width: W, height: H, aspect: ASPECT, theme: THEME, renderAt, events: EVENTS,
+  texts(t) { renderAt(t); return BOXES.slice(); },
+  ready: (document.fonts && document.fonts.ready) ? document.fonts.ready.then(() => true) : Promise.resolve(true) };
+if (!Q.has('capture')) { let start = null; const loop = now => { if (start === null) start = now; renderAt(((now - start) / 1000) % DURATION); requestAnimationFrame(loop); }; requestAnimationFrame(loop); } else renderAt(0);
+</script>
+</body>
+</html>
